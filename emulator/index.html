@@ -299,11 +299,21 @@ function waterColor(f, face, tint) {
   const a = f < 0.5 ? DEEP : MID, b = f < 0.5 ? MID : TOP, t = f < 0.5 ? f / 0.5 : (f - 0.5) / 0.5;
   return [lerp(a[0], b[0], t), constrain(lerp(a[1], b[1], t) + tint * 30 * (0.4 + f), 0, 255), lerp(a[2], b[2], t)];
 }
+// Shortest distance from a point to part of the wave outline (segments i0..i1-1).
+function distToOutline(poly, i0, i1, u, v) {
+  let best = 1e9;
+  for (let i = i0; i < i1; i++) {
+    const ax = poly[i][0], ay = poly[i][1], dx = poly[i + 1][0] - ax, dy = poly[i + 1][1] - ay, l2 = dx * dx + dy * dy;
+    let t = l2 > 0 ? ((u - ax) * dx + (v - ay) * dy) / l2 : 0; t = t < 0 ? 0 : t > 1 ? 1 : t;
+    const ex = u - (ax + t * dx), ey = v - (ay + t * dy), d = ex * ex + ey * ey;
+    if (d < best) best = d;
+  }
+  return Math.sqrt(best);
+}
 function drawWave(x0, w, h, curl, data, baseRow, wavelength, tint) {
   const poly = waveOutline(w, h, curl, wavelength), n = poly.length;
   const crestU = poly[2 * (SEG + 1)][0];
-  const tipU = poly[SEG][0]; let backU = tipU;
-  for (let i = 0; i <= SEG; i++) backU = Math.max(backU, poly[i][0]); // deepest point of the pocket
+  const bevelW = Math.max(1.3, 3.2 * K), pocket = []; let pocketMax = 0;
   const xa = Math.max(0, Math.floor(x0)), xb = Math.min(W - 1, Math.ceil(x0 + wavelength + 0.1 * w));
   const ys = [];
   for (let x = xa; x <= xb; x++) {
@@ -319,20 +329,28 @@ function drawWave(x0, w, h, curl, data, baseRow, wavelength, tint) {
       for (let y = top; y <= bot; y++) {
         let c = waterColor((baseRow - y) / h, constrain((crestU + 4 * K - u) / (8 * K), 0, 1), tint);
         if (isLip) { // lit on top, in shadow underneath, so the lip reads as a rounded roll
-          const m = 0.45 + 0.55 * (bot - y) / Math.max(1, bot - top);
-          c = [c[0] * m, c[1] * m, c[2] * m];
+          const m = 0.4 + 0.75 * (bot - y) / Math.max(1, bot - top);
+          c = [Math.min(255, c[0] * m), Math.min(255, c[1] * m), Math.min(255, c[2] * m)];
+        } else if (shade3d) { // rim light: water close to the surface (top of the back, and the face) catches the light
+          const rim = constrain(1 - distToOutline(poly, 0, n - 1, u, baseRow - y) / bevelW, 0, 1) * 0.55;
+          c = [lerp(c[0], 130, rim), lerp(c[1], 228, rim), lerp(c[2], 255, rim)];
         }
         drawPixel(x, y, c);
       }
-      if (shade3d && j + 2 < ys.length) { // the pocket under the lip: paint the inside wall of the tube
+      if (shade3d && j + 2 < ys.length) { // the pocket under the lip: remember its pixels and how far each is from the tube wall
         const gTop = baseRow - round(ys[j + 2]) + 1, gBot = top - 1;
-        const deep = Math.pow(constrain((u - tipU) / Math.max(1, backU - tipU), 0, 1), 0.7); // 0 at the mouth, 1 deep inside
         for (let y = gTop; y <= gBot; y++) {
-          const up = (gBot - y) / Math.max(1, gBot - gTop); // lighter toward the ceiling, where light comes through the lip
-          drawPixel(x, y, [lerp(10, 0, deep), lerp(105, 22, deep) + up * 30 * (1 - deep), lerp(150, 62, deep)]);
+          const d = distToOutline(poly, 0, SEG, u, baseRow - y);
+          pocket.push([x, y, d, (gBot - y) / Math.max(1, gBot - gTop)]); if (d > pocketMax) pocketMax = d;
         }
       }
     }
+  }
+  // Inside of the barrel, seen end-on: the wall nearest the edge is lit, and it falls away to black in
+  // the middle, like looking down a tunnel. Lighter along the ceiling, where light comes through the lip.
+  for (const [x, y, d, up] of pocket) {
+    const t = Math.pow(constrain(d / Math.max(1, pocketMax), 0, 1), 0.6), lit = 0.6 + 0.4 * up;
+    drawPixel(x, y, [lerp(12 * lit, 0, t), lerp(120 * lit, 5, t), lerp(150 * lit, 22, t)]);
   }
   // White water: the lip top, and the lip underside once it starts to throw (bigger screens only)
   const type = data.windType.toLowerCase(), wind = data.windSpeed;
