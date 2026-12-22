@@ -82,7 +82,7 @@ button:hover{border-color:var(--accent)}
 <div class="grid">
   <div class="f"><label for="breakType">Break (how hollow this beach gets)</label><select id="breakType"><option value="0.45">Gentle beach</option><option value="0.7" selected>Punchy beach break</option><option value="1">Reef, point or steep bar</option></select></div>
   <div class="chk"><input id="curlAuto" type="checkbox" checked><label for="curlAuto">Work out the curl from the surf data. Untick to set it by hand.</label></div>
-  <div class="chk"><input id="shade3d" type="checkbox" checked><label for="shade3d">3D shading on barrels: shaded inside wall of the tube and a rounded lip. Untick for the flat look.</label></div>
+  <div class="chk"><input id="shade3d" type="checkbox" checked><label for="shade3d">3D view: waves drawn with depth, as if seen from the beach side. Untick for the flat side-on look.</label></div>
   <div class="f"><label for="curlManual">Curl by hand <output id="o_curlManual"></output></label><input id="curlManual" type="range" min="0" max="1" step="0.01" value="0.6"></div>
   <div class="f"><label for="variation">Variation between waves <output id="o_variation"></output></label><input id="variation" type="range" min="0" max="1" step="0.05" value="0.6"></div>
   <div class="f"><label for="waveSpeed">Wave travel speed <output id="o_waveSpeed"></output></label><input id="waveSpeed" type="range" min="4" max="24" step="1" value="10"></div>
@@ -276,13 +276,15 @@ function bezier(out, p0, p1, p2, p3) {
 }
 function waveOutline(w, h, c, backEnd) { // backEnd = where the back meets the water, at the next wave's foot
   const P = (lo, hi) => lerp(lo, hi, c);
-  const B  = [P(0.00, 0.10) * w, 0];
-  const U1 = [P(0.20, 0.55) * w, 0];
-  const U2 = [P(0.30, 0.64) * w, P(0.60, 1.50) * h]; // higher = taller pocket ceiling = thinner lip over the barrel
-  const T  = [P(0.33, 0.11) * w, P(0.97, 0.46) * h];
-  const L1 = [P(0.34, 0.07) * w, P(0.99, 0.92) * h];
-  const L2 = [P(0.36, 0.24) * w, P(1.00, 1.02) * h];
-  const C  = [P(0.38, 0.46) * w, h];
+  // At full curl the lip throws well ahead of the foot and hangs down in front of a round tube,
+  // instead of running parallel to the face.
+  const B  = [P(0.00, 0.16) * w, 0];
+  const U1 = [P(0.20, 0.85) * w, 0];                    // how far back the floor of the tube runs
+  const U2 = [P(0.30, 0.10) * w, P(0.60, 1.55) * h];    // pulls the ceiling up and forward; higher = thinner lip
+  const T  = [P(0.33, 0.04) * w, P(0.97, 0.30) * h];    // lip tip: further forward and lower as it curls
+  const L1 = [P(0.34, -0.02) * w, P(0.99, 0.62) * h];
+  const L2 = [P(0.36, 0.14) * w, P(1.00, 1.02) * h];
+  const C  = [P(0.38, 0.50) * w, h];
   const K1 = [P(0.55, 0.64) * w, P(0.90, 0.98) * h];
   const E  = [backEnd + B[0], 0];
   const K2 = [lerp(C[0], E[0], 0.6), 0];
@@ -299,59 +301,80 @@ function waterColor(f, face, tint) {
   const a = f < 0.5 ? DEEP : MID, b = f < 0.5 ? MID : TOP, t = f < 0.5 ? f / 0.5 : (f - 0.5) / 0.5;
   return [lerp(a[0], b[0], t), constrain(lerp(a[1], b[1], t) + tint * 30 * (0.4 + f), 0, 255), lerp(a[2], b[2], t)];
 }
-// Shortest distance from a point to part of the wave outline (segments i0..i1-1).
-function distToOutline(poly, i0, i1, u, v) {
-  let best = 1e9;
-  for (let i = i0; i < i1; i++) {
-    const ax = poly[i][0], ay = poly[i][1], dx = poly[i + 1][0] - ax, dy = poly[i + 1][1] - ay, l2 = dx * dx + dy * dy;
-    let t = l2 > 0 ? ((u - ax) * dx + (v - ay) * dy) / l2 : 0; t = t < 0 ? 0 : t > 1 ? 1 : t;
-    const ex = u - (ax + t * dx), ey = v - (ay + t * dy), d = ex * ex + ey * ey;
-    if (d < best) best = d;
+// ---------- Drawing a wave ----------
+// A wave is built once per frame as a list of screen columns, each holding the heights where the
+// outline crosses it (pairs = water, gaps = the barrel). It is then drawn in layers from the back
+// to the front. Each layer further back is nudged left and up, so the wave gets depth as if seen
+// from the beach side: the face, the front of the lip and the top of the back recede into the
+// picture, and the inside wall of the tube shows through the mouth.
+const DEPTH_PAD = 14;
+function depthLayers() { return shade3d ? Math.max(3, Math.round(13 * K)) : 0; }
+function buildWave(x0, w, h, curl, wavelength, tint) {
+  // The wave peels toward the viewer: the front layer is breaking at full curl, and each layer further
+  // back is a little lower and less curled, down to an unbroken shoulder at the back.
+  const D = depthLayers(), layers = [];
+  const xStart = Math.floor(x0), xEnd = Math.ceil(x0 + wavelength + 0.1 * w);
+  for (let d = 0; d <= D; d++) {
+    const depth = D ? d / D : 0, hd = h * (1 - 0.03 * depth);
+    const poly = waveOutline(w, hd, curl * (1 - 0.55 * depth), wavelength), n = poly.length, cols = [];
+    for (let x = xStart; x <= xEnd; x++) {
+      if (x < -DEPTH_PAD || x > W + DEPTH_PAD) { cols.push(null); continue; }
+      const u = x + 0.5 - x0, ys = [];
+      for (let i = 0; i < n; i++) {
+        const a = poly[i], b = poly[(i + 1) % n];
+        if ((a[0] <= u) !== (b[0] <= u)) ys.push(a[1] + (b[1] - a[1]) * (u - a[0]) / (b[0] - a[0]));
+      }
+      ys.sort((p, q) => p - q);
+      cols.push({ u, ys });
+    }
+    layers.push({ poly, cols, h: hd, crestU: poly[2 * (SEG + 1)][0] });
   }
-  return Math.sqrt(best);
+  return { x0, w, h, curl, tint, xStart, layers, poly: layers[0].poly };
 }
-function drawWave(x0, w, h, curl, data, baseRow, wavelength, tint) {
-  const poly = waveOutline(w, h, curl, wavelength), n = poly.length;
-  const crestU = poly[2 * (SEG + 1)][0];
-  const bevelW = Math.max(1.3, 3.2 * K), pocket = []; let pocketMax = 0;
-  const xa = Math.max(0, Math.floor(x0)), xb = Math.min(W - 1, Math.ceil(x0 + wavelength + 0.1 * w));
-  const ys = [];
-  for (let x = xa; x <= xb; x++) {
-    const u = x + 0.5 - x0; ys.length = 0;
-    for (let i = 0; i < n; i++) {
-      const a = poly[i], b = poly[(i + 1) % n];
-      if ((a[0] <= u) !== (b[0] <= u)) ys.push(a[1] + (b[1] - a[1]) * (u - a[0]) / (b[0] - a[0]));
+function drawWaveLayer(wv, d, D, baseRow) {
+  const flat = D === 0, ox = flat ? 0 : -round(d * 0.9), oy = flat ? 0 : round(d * 0.5), depth = flat ? 0 : d / D;
+  const L = wv.layers[d], front = wv.layers[0].cols, tipX = wv.x0 + wv.poly[SEG][0];
+  for (let i = 0; i < L.cols.length; i++) {
+    const col = L.cols[i]; if (!col) continue;
+    const sx = wv.xStart + i + ox; if (sx < 0 || sx >= W) continue;
+    const ys = col.ys;
+    // Rows of the front layer's barrel at this screen column: anything further back seen there is inside the tube.
+    let gMin = 1, gMax = 0;
+    if (d > 0) {
+      const fc = front[sx - wv.xStart];
+      if (fc && fc.ys.length >= 4) { gMin = baseRow - round(fc.ys[2]) + 1; gMax = baseRow - round(fc.ys[1]) - 1; }
+      else if (fc && fc.ys.length === 2 && fc.ys[0] > 0.5) { gMin = baseRow - round(fc.ys[0]) + 1; gMax = baseRow; } // under the overhanging lip, ahead of the foot
     }
-    ys.sort((p, q) => p - q);
-    for (let j = 0; j + 1 < ys.length; j += 2) { // water between each pair of crossings; gaps are the barrel
-      const top = baseRow - round(ys[j + 1]), bot = baseRow - round(ys[j]);
-      const isLip = shade3d && j >= 2; // a span with air under it is the lip curling over
+    const inTube = lerp(1, 0.4, constrain((sx - tipX) / (0.3 * wv.w), 0, 1)); // gets darker the further in from the lip tip
+    for (let j = 0; j + 1 < ys.length; j += 2) {
+      const top = baseRow - oy - round(ys[j + 1]); let bot = baseRow - oy - round(ys[j]);
+      if (j === 0 && ys[0] < 0.5) bot = baseRow; // layers further back still reach down to the waterline (not the overhanging lip)
+      const isLip = j >= 2;
       for (let y = top; y <= bot; y++) {
-        let c = waterColor((baseRow - y) / h, constrain((crestU + 4 * K - u) / (8 * K), 0, 1), tint);
-        if (isLip) { // lit on top, in shadow underneath, so the lip reads as a rounded roll
-          const m = 0.4 + 0.75 * (bot - y) / Math.max(1, bot - top);
+        let c = waterColor(constrain((baseRow - oy - y) / L.h, 0, 1), constrain((L.crestU + 4 * K - col.u) / (8 * K), 0, 1), wv.tint);
+        if (!flat) {
+          let m;
+          if (d === 0) m = isLip ? 0.4 + 0.75 * (bot - y) / Math.max(1, bot - top) : 0.85; // front slice: lip lit on top, shadow below
+          else {
+            c = [lerp(c[0], 130, 0.3), lerp(c[1], 228, 0.3), lerp(c[2], 255, 0.3)]; // surfaces catch more light than the cut slice
+            m = 1 - 0.4 * depth;                                                        // and fade with distance
+            if (y >= gMin && y <= gMax) m *= inTube;                                     // inside the tube falls into shadow
+          }
           c = [Math.min(255, c[0] * m), Math.min(255, c[1] * m), Math.min(255, c[2] * m)];
-        } else if (shade3d) { // rim light: water close to the surface (top of the back, and the face) catches the light
-          const rim = constrain(1 - distToOutline(poly, 0, n - 1, u, baseRow - y) / bevelW, 0, 1) * 0.55;
-          c = [lerp(c[0], 130, rim), lerp(c[1], 228, rim), lerp(c[2], 255, rim)];
         }
-        drawPixel(x, y, c);
+        drawPixel(sx, y, c);
       }
-      if (shade3d && j + 2 < ys.length) { // the pocket under the lip: remember its pixels and how far each is from the tube wall
-        const gTop = baseRow - round(ys[j + 2]) + 1, gBot = top - 1;
-        for (let y = gTop; y <= gBot; y++) {
-          const d = distToOutline(poly, 0, SEG, u, baseRow - y);
-          pocket.push([x, y, d, (gBot - y) / Math.max(1, gBot - gTop)]); if (d > pocketMax) pocketMax = d;
-        }
+      if (!flat && d === D && j + 2 < ys.length) { // far end of the tube: near-black
+        for (let y = baseRow - oy - round(ys[j + 2]) + 1; y < top; y++) drawPixel(sx, y, [0, 6, 22]);
       }
     }
   }
-  // Inside of the barrel, seen end-on: the wall nearest the edge is lit, and it falls away to black in
-  // the middle, like looking down a tunnel. Lighter along the ceiling, where light comes through the lip.
-  for (const [x, y, d, up] of pocket) {
-    const t = Math.pow(constrain(d / Math.max(1, pocketMax), 0, 1), 0.6), lit = 0.6 + 0.4 * up;
-    drawPixel(x, y, [lerp(12 * lit, 0, t), lerp(120 * lit, 5, t), lerp(150 * lit, 22, t)]);
+  if (!flat && d === D) { // a soft highlight along the far crest, so the top edge of the wave reads against the sky
+    for (let i = SEG + 1; i <= 2 * SEG + 1; i++) drawPixel(wv.x0 + L.poly[i][0] + ox, baseRow - oy - L.poly[i][1], [120, 200, 240]);
   }
+}
+function drawWaveFoam(wv, data, baseRow) {
+  const { x0, poly, curl } = wv;
   // White water: the lip top, and the lip underside once it starts to throw (bigger screens only)
   const type = data.windType.toLowerCase(), wind = data.windSpeed;
   for (let i = SEG + 1; i <= 2 * SEG + 1; i++) drawPixel(x0 + poly[i][0], baseRow - poly[i][1], WHITE);
@@ -421,16 +444,19 @@ function drawSurfFrame(data, frameCount) {
   const total = wavePhase; // advances by elapsed seconds / period, so it counts waves in real time
   const hash = (n, s) => { const v = Math.sin(n * 127.1 + s * 311.7) * 43758.5453; return v - Math.floor(v); };
   const posOf = n => (n - total) * wavelength + (hash(n, 3) - 0.5) * 0.35 * variation * wavelength;
+  const waves = [], D = depthLayers();
   for (let n = Math.floor(total) - 2; ; n++) {
-    const x0 = posOf(n); if (x0 >= W) break;
+    const x0 = posOf(n); if (x0 >= W + DEPTH_PAD) break;
     const next = posOf(n + 1); if (next < -0.2 * waveWidth) continue;
     const shore = constrain(1 - (x0 + 0.4 * waveWidth) / W, 0, 1);           // 0 at the right edge, 1 at the left
     const setWave = ((n % 4) + 4) % 4 === 0 ? 0.15 : 0;                       // every fourth wave is a bigger "set" wave
     const hMul = 1 + variation * ((hash(n, 1) - 0.5) * 0.45 + setWave + (shore - 0.5) * 0.3);
     const h = constrain(waveHeightPixels * hMul, Math.max(2, 4 * K), 46 * K);
     const c = constrain(curl + variation * ((hash(n, 2) - 0.5) * 0.3 + (shore - 0.5) * 0.25), 0, 1);
-    drawWave(x0, waveWidth, h, c, data, blueBaseRow, next - x0, (hash(n, 4) * 2 - 1) * Math.min(1, variation * 1.5));
+    waves.push(buildWave(x0, waveWidth, h, c, next - x0, (hash(n, 4) * 2 - 1) * Math.min(1, variation * 1.5)));
   }
+  for (let d = D; d >= 0; d--) for (const wv of waves) drawWaveLayer(wv, d, D, blueBaseRow); // back to front
+  for (const wv of waves) drawWaveFoam(wv, data, blueBaseRow);
   Object.assign(dbg, { waveHeightPixels, wavelength, curl });
 
   // Information overlay, per screen
