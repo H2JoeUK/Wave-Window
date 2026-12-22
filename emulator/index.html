@@ -82,6 +82,7 @@ button:hover{border-color:var(--accent)}
 <div class="grid">
   <div class="f"><label for="breakType">Break (how hollow this beach gets)</label><select id="breakType"><option value="0.45">Gentle beach</option><option value="0.7" selected>Punchy beach break</option><option value="1">Reef, point or steep bar</option></select></div>
   <div class="chk"><input id="curlAuto" type="checkbox" checked><label for="curlAuto">Work out the curl from the surf data. Untick to set it by hand.</label></div>
+  <div class="chk"><input id="shade3d" type="checkbox" checked><label for="shade3d">3D shading on barrels: shaded inside wall of the tube and a rounded lip. Untick for the flat look.</label></div>
   <div class="f"><label for="curlManual">Curl by hand <output id="o_curlManual"></output></label><input id="curlManual" type="range" min="0" max="1" step="0.01" value="0.6"></div>
   <div class="f"><label for="variation">Variation between waves <output id="o_variation"></output></label><input id="variation" type="range" min="0" max="1" step="0.05" value="0.6"></div>
   <div class="f"><label for="waveSpeed">Wave travel speed <output id="o_waveSpeed"></output></label><input id="waveSpeed" type="range" min="4" max="24" step="1" value="10"></div>
@@ -243,7 +244,7 @@ function drawTideIndicatorRow(data, ms) {
 
 // ---------- Curl: how hollow the wave is, 0 = soft roller, 1 = barrel ----------
 // The break and the swell make the barrel; the wind only keeps it clean or ruins it.
-let variation = 0.6, waveSpeed = 10, wavePhase = 0;
+let variation = 0.6, waveSpeed = 10, wavePhase = 0, shade3d = true;
 let breakHollowness = 0.7, curlAuto = true, curlManual = 0.6;
 function windFactor(data) {
   const t = data.windType.toLowerCase(), s = data.windSpeed;
@@ -301,6 +302,8 @@ function waterColor(f, face, tint) {
 function drawWave(x0, w, h, curl, data, baseRow, wavelength, tint) {
   const poly = waveOutline(w, h, curl, wavelength), n = poly.length;
   const crestU = poly[2 * (SEG + 1)][0];
+  const tipU = poly[SEG][0]; let backU = tipU;
+  for (let i = 0; i <= SEG; i++) backU = Math.max(backU, poly[i][0]); // deepest point of the pocket
   const xa = Math.max(0, Math.floor(x0)), xb = Math.min(W - 1, Math.ceil(x0 + wavelength + 0.1 * w));
   const ys = [];
   for (let x = xa; x <= xb; x++) {
@@ -312,7 +315,23 @@ function drawWave(x0, w, h, curl, data, baseRow, wavelength, tint) {
     ys.sort((p, q) => p - q);
     for (let j = 0; j + 1 < ys.length; j += 2) { // water between each pair of crossings; gaps are the barrel
       const top = baseRow - round(ys[j + 1]), bot = baseRow - round(ys[j]);
-      for (let y = top; y <= bot; y++) drawPixel(x, y, waterColor((baseRow - y) / h, constrain((crestU + 4 * K - u) / (8 * K), 0, 1), tint));
+      const isLip = shade3d && j >= 2; // a span with air under it is the lip curling over
+      for (let y = top; y <= bot; y++) {
+        let c = waterColor((baseRow - y) / h, constrain((crestU + 4 * K - u) / (8 * K), 0, 1), tint);
+        if (isLip) { // lit on top, in shadow underneath, so the lip reads as a rounded roll
+          const m = 0.45 + 0.55 * (bot - y) / Math.max(1, bot - top);
+          c = [c[0] * m, c[1] * m, c[2] * m];
+        }
+        drawPixel(x, y, c);
+      }
+      if (shade3d && j + 2 < ys.length) { // the pocket under the lip: paint the inside wall of the tube
+        const gTop = baseRow - round(ys[j + 2]) + 1, gBot = top - 1;
+        const deep = Math.pow(constrain((u - tipU) / Math.max(1, backU - tipU), 0, 1), 0.7); // 0 at the mouth, 1 deep inside
+        for (let y = gTop; y <= gBot; y++) {
+          const up = (gBot - y) / Math.max(1, gBot - gTop); // lighter toward the ceiling, where light comes through the lip
+          drawPixel(x, y, [lerp(10, 0, deep), lerp(105, 22, deep) + up * 30 * (1 - deep), lerp(150, 62, deep)]);
+        }
+      }
     }
   }
   // White water: the lip top, and the lip underside once it starts to throw (bigger screens only)
@@ -423,6 +442,7 @@ function readControls() {
   data.windSpeed = +$('windSpeed').value; data.windType = $('windType').value; data.tideHeight = +$('tideHeight').value;
   data.isTideRising = $('tideDir').value === '1';
   WAVE_WIDTH = +$('crestWidth').value; pxPerFt = +$('pxPerFt').value; fps = +$('fps').value;
+  shade3d = $('shade3d').checked;
   variation = +$('variation').value; waveSpeed = +$('waveSpeed').value;
   breakHollowness = +$('breakType').value; curlAuto = $('curlAuto').checked; curlManual = +$('curlManual').value;
   $('curlManual').disabled = curlAuto;
