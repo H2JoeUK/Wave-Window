@@ -1,0 +1,469 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wave Window emulator</title>
+<meta name="claude:search" content="An emulator for LED matrix surf displays in three sizes: a 128x64 P2.5 panel, a 64x32 P5 panel and a 16x16 WS2812B matrix. It animates curling waves whose shape runs from a soft roller to a hollow barrel depending on wave height, period, rating, wind and the type of break, with a tide bar along the seabed. Sliders change the conditions. Also called an LED matrix simulator or surf display preview.">
+<style>
+:root{--bg:#f3f4f6;--card:#fff;--ink:#16181d;--mute:#5d6470;--line:#d9dce2;--accent:#0b63ce}
+@media (prefers-color-scheme:dark){:root{--bg:#101216;--card:#191c22;--ink:#e9ebef;--mute:#9aa1ad;--line:#2c313a;--accent:#6aa9ff}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:1100px;margin:0 auto;padding:20px 16px 40px}
+h1{font-size:1.35rem;margin:0 0 2px}
+h2{font-size:1rem;margin:0 0 10px}
+p{margin:0 0 10px}
+.mute{color:var(--mute);font-size:.9rem}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin-top:14px}
+code{font:.85em ui-monospace,Consolas,monospace;background:var(--line);padding:1px 4px;border-radius:4px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+
+<header>
+<h1>Wave Window emulator</h1>
+<p class="mute">One scene, three screens. Waves travel right to left with the face and lip on the leading (left) side. Sample data, not live surf.</p>
+</header>
+
+<style>
+.panelwrap{background:#000;border-radius:10px;padding:10px;margin-top:14px;border:1px solid #222}
+#panel{display:block;width:100%;height:auto;margin:0 auto;image-rendering:pixelated;background:#000}
+.bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px}
+button,.bar select{font:inherit;padding:6px 14px;border-radius:7px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
+button:hover{border-color:var(--accent)}
+#internals{font:.8rem ui-monospace,Consolas,monospace;color:var(--mute);margin:0}
+</style>
+<section>
+<div class="bar">
+  <label for="screen"><strong>Screen</strong></label>
+  <select id="screen">
+    <option value="p25">P2.5 HUB75, 128 × 64</option>
+    <option value="p5">P5 HUB75, 64 × 32</option>
+    <option value="ws">WS2812B matrix, 16 × 16</option>
+  </select>
+</div>
+<div class="panelwrap"><canvas id="panel" width="768" height="384" aria-label="Emulated LED panel"></canvas></div>
+<div class="bar">
+  <button id="btnPause" type="button">Pause</button>
+  <button id="btnStep" type="button">Step frame</button>
+  <button id="btnMush" type="button">Preset: mushy</button>
+  <button id="btnGood" type="button">Preset: good</button>
+  <button id="btnBarrel" type="button">Preset: barrel</button>
+  <p id="internals"></p>
+</div>
+</section>
+
+<style>
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px 22px}
+.f label{display:flex;justify-content:space-between;font-size:.9rem}
+.f output{color:var(--accent);font-variant-numeric:tabular-nums}
+.f input[type=range],.f select{width:100%}
+.f select{font:inherit;padding:5px;border-radius:6px;border:1px solid var(--line);background:var(--card);color:var(--ink)}
+.chk{display:flex;gap:8px;align-items:flex-start;font-size:.9rem}
+</style>
+<section class="card">
+<h2>Surf data (what the feed would send)</h2>
+<div class="grid">
+  <div class="f"><label for="waveHeight">Wave height <output id="o_waveHeight"></output></label><input id="waveHeight" type="range" min="0" max="12" step="0.1" value="3.5"></div>
+  <div class="f"><label for="wavePeriod">Wave period <output id="o_wavePeriod"></output></label><input id="wavePeriod" type="range" min="3" max="20" step="1" value="11"></div>
+  <div class="f"><label for="swellRating">Rating <output id="o_swellRating"></output></label><input id="swellRating" type="range" min="0" max="6" step="1" value="3"></div>
+  <div class="f"><label for="windSpeed">Wind speed <output id="o_windSpeed"></output></label><input id="windSpeed" type="range" min="0" max="40" step="1" value="12"></div>
+  <div class="f"><label for="windType">Wind type</label><select id="windType"><option>Offshore</option><option>Cross-offshore</option><option>Cross-shore</option><option>Cross-onshore</option><option>Onshore</option></select></div>
+  <div class="f"><label for="tideHeight">Tide height <output id="o_tideHeight"></output></label><input id="tideHeight" type="range" min="0" max="7.5" step="0.1" value="4.2"></div>
+  <div class="f"><label for="tideDir">Tide direction</label><select id="tideDir"><option value="1">Rising</option><option value="0">Falling</option></select></div>
+</div>
+</section>
+
+<section class="card">
+<h2>Wave shape</h2>
+<div class="grid">
+  <div class="f"><label for="breakType">Break (how hollow this beach gets)</label><select id="breakType"><option value="0.45">Gentle beach</option><option value="0.7" selected>Punchy beach break</option><option value="1">Reef, point or steep bar</option></select></div>
+  <div class="chk"><input id="curlAuto" type="checkbox" checked><label for="curlAuto">Work out the curl from the surf data. Untick to set it by hand.</label></div>
+  <div class="f"><label for="curlManual">Curl by hand <output id="o_curlManual"></output></label><input id="curlManual" type="range" min="0" max="1" step="0.01" value="0.6"></div>
+  <div class="f"><label for="variation">Variation between waves <output id="o_variation"></output></label><input id="variation" type="range" min="0" max="1" step="0.05" value="0.6"></div>
+  <div class="f"><label for="waveSpeed">Wave travel speed <output id="o_waveSpeed"></output></label><input id="waveSpeed" type="range" min="4" max="24" step="1" value="10"></div>
+  <div class="f"><label for="crestWidth">Wave length on screen <output id="o_crestWidth"></output></label><input id="crestWidth" type="range" min="20" max="90" step="1" value="46"></div>
+  <div class="f"><label for="pxPerFt">Pixels per foot of wave <output id="o_pxPerFt"></output></label><input id="pxPerFt" type="range" min="1" max="10" step="0.5" value="5"></div>
+  <div class="f"><label for="fps">Frame rate <output id="o_fps"></output></label><input id="fps" type="range" min="5" max="60" step="1" value="30"></div>
+</div>
+<p class="mute" style="margin:10px 0 0">Wave travel speed, wave length and pixels per foot are given for the 128 × 64 panel and scale down automatically on the smaller screens.</p>
+</section>
+
+<style>
+.card ul{margin:6px 0 0;padding-left:20px}
+</style>
+<section class="card">
+<h2>What each screen shows</h2>
+<ul>
+  <li><strong>P2.5, 128 × 64:</strong> everything. Three lines of text, two clouds, waves, uneven seabed with the tide.</li>
+  <li><strong>P5, 64 × 32:</strong> the same scene at half size. Text drops to two lines in a 3 × 5 font: height, period and rating, then wind. Tide height is left to the seabed bar.</li>
+  <li><strong>WS2812B, 16 × 16:</strong> no text. Green dots along the top row count the rating (0 to 6). Small clouds drift with the wind, one wave at a time shows height, curl and colour, and the bottom row is the beach and tide with the sweep marker.</li>
+</ul>
+</section>
+
+<section class="card">
+<h2>How the picture is worked out</h2>
+<ul>
+  <li><strong>Curl</strong> runs from 0 (soft roller) through a steep, pitching face to 1 (hollow barrel). It is the break × the swell (height and period) × rating × wind. The break and a long-period swell make the barrel; light offshore or no wind keeps it, onshore wind crumbles it.</li>
+  <li><strong>Period</strong> is shown in real time: a wave passes any point on the panel once every period, so an 11 s swell brings a wave every 11 seconds. All waves travel at the same speed, so a longer period means waves further apart, not slower.</li>
+  <li><strong>Break</strong> is a per-beach setting. A gentle beach never gets past a steep face; a reef, point or steep sandbar can go fully hollow on the same swell.</li>
+  <li><strong>White water</strong> from the wind travels with the wind. Onshore wind chops up the back of the wave and throws spray forward off the crest; offshore wind trails spray back over the wave. A thin white line marks the breaking lip.</li>
+  <li><strong>Tide:</strong> gold is exposed beach, blue is beach the tide has covered. The marker sweeps right to left on a rising tide and left to right on a falling one, gold over sand and blue over water.</li>
+  <li><strong>Not from your firmware:</strong> the wave, seabed and small-screen layouts are new. On the 128 × 64 screen the clouds and text lines follow the April 2025 <code>drawSurfFrame</code>; cloud shapes, colours, pixels-per-foot and frame rate are my stand-ins.</li>
+</ul>
+</section>
+
+</main>
+
+<script>
+// ---------- Screens ----------
+// k is the geometry scale relative to the 64-row panel; s is on-page pixels per LED.
+const SCREENS = {
+  p25: { w: 128, h: 64, s: 6,  dot: 0.42, sandMin: 2, sandMax: 4 },
+  p5:  { w: 64,  h: 32, s: 12, dot: 0.42, sandMin: 1, sandMax: 2 },
+  ws:  { w: 16,  h: 16, s: 24, dot: 0.36, sandMin: 1, sandMax: 1 },
+};
+let W = 128, H = 64, S = 6, K = 1, screen = SCREENS.p25, screenId = 'p25';
+const panel = document.getElementById('panel');
+const ctx = panel.getContext('2d');
+const off = document.createElement('canvas');
+const octx = off.getContext('2d');
+let img, px, mask;
+function setScreen(id) {
+  screenId = id; screen = SCREENS[id]; W = screen.w; H = screen.h; S = screen.s; K = H / 64;
+  off.width = W; off.height = H; img = octx.createImageData(W, H); px = img.data;
+  panel.width = W * S; panel.height = H * S; panel.style.maxWidth = (W * S) + 'px';
+  const tile = document.createElement('canvas'); tile.width = S; tile.height = S;
+  const m = tile.getContext('2d'); m.fillStyle = '#060606'; m.fillRect(0, 0, S, S);
+  m.globalCompositeOperation = 'destination-out'; m.beginPath(); m.arc(S / 2, S / 2, S * screen.dot, 0, Math.PI * 2); m.fill();
+  mask = ctx.createPattern(tile, 'repeat');
+  cloud1Position = W * 0.08; cloud2Position = W * 0.62;
+}
+
+// ---------- Minimal Adafruit GFX ----------
+const BLACK = [0, 0, 0], WHITE = [255, 255, 255], FOAM = [190, 225, 255];
+const CLOUD_COLOR = [120, 130, 150];   // guess
+const TIDE_MARK = [255, 240, 150], TIDE_MARK_WET = [140, 215, 255], RATING_DOT = [0, 210, 90];
+
+function drawPixel(x, y, c) {
+  x = Math.floor(x); y = Math.floor(y);
+  if (x < 0 || y < 0 || x >= W || y >= H) return;
+  const i = (y * W + x) * 4; px[i] = c[0]; px[i + 1] = c[1]; px[i + 2] = c[2]; px[i + 3] = 255;
+}
+function fillScreen(c) { for (let i = 0; i < px.length; i += 4) { px[i] = c[0]; px[i + 1] = c[1]; px[i + 2] = c[2]; px[i + 3] = 255; } }
+function drawFastHLine(x, y, w, c) { for (let i = 0; i < w; i++) drawPixel(x + i, y, c); }
+function drawFastVLine(x, y, h, c) { for (let i = 0; i < h; i++) drawPixel(x, y + i, c); }
+function fillRect(x, y, w, h, c) { for (let j = 0; j < h; j++) drawFastHLine(x, y + j, w, c); }
+function fillCircle(cx, cy, r, c) { for (let dy = -r; dy <= r; dy++) { const dx = Math.floor(Math.sqrt(r * r - dy * dy)); drawFastHLine(cx - dx, cy + dy, 2 * dx + 1, c); } }
+
+// Classic 5x7 font, ASCII 0x20..0x7A, 5 column bytes per glyph, bit 0 = top row.
+const FONT = ('0000000000 00005F0000 0007000700 147F147F14 242A7F2A12 2313086462 3649552250 0005030000 001C224100 0041221C00 ' +
+'14083E0814 08083E0808 0050300000 0808080808 0060600000 2010080402 3E5149453E 00427F4000 4261514946 2141454B31 ' +
+'1814127F10 2745454539 3C4A494930 0171090503 3649494936 064949291E 0036360000 0056360000 0814224100 1414141414 ' +
+'0041221408 0201510906 324979413E 7E1111117E 7F49494936 3E41414122 7F4141221C 7F49494941 7F09090901 3E4149497A ' +
+'7F0808087F 00417F4100 2040413F01 7F08142241 7F40404040 7F020C027F 7F0408107F 3E4141413E 7F09090906 3E4151215E ' +
+'7F09192946 4649494931 01017F0101 3F4040403F 1F2040201F 3F4038403F 6314081463 0708700807 6151494543 007F414100 ' +
+'0204081020 0041417F00 0402010204 4040404040 0001020400 2054545478 7F48444438 3844444420 384444487F 3854545418 ' +
+'087E090102 0C5252523E 7F08040478 00447D4000 2040443D00 7F10284400 00417F4000 7C04180478 7C08040478 3844444438 ' +
+'7C14141408 081414187C 7C08040408 4854545420 043F444020 3C4040207C 1C2040201C 3C4030403C 4428102844 0C5050503C ' +
+'4464544C44').split(' ');
+let cursorX = 0, cursorY = 0;
+function setCursor(x, y) { cursorX = x; cursorY = y; }
+function print(str, c) {
+  for (const ch of str) {
+    const g = FONT[ch.charCodeAt(0) - 32];
+    if (g) for (let col = 0; col < 5; col++) {
+      const bits = parseInt(g.substr(col * 2, 2), 16);
+      for (let row = 0; row < 8; row++) if (bits & (1 << row)) drawPixel(cursorX + col, cursorY + row, c);
+    }
+    cursorX += 6;
+  }
+}
+// Tiny 3x5 font for the 64x32 panel: digits, '.', and the capitals the two text lines need.
+const TINY = {
+  '0': '111101101101111', '1': '010110010010111', '2': '111001111100111', '3': '111001111001111', '4': '101101111001001',
+  '5': '111100111001111', '6': '111100111101111', '7': '111001001001001', '8': '111101111101111', '9': '111101111001111',
+  '.': '000000000000010', ' ': '000000000000000', 'F': '111100110100100', 'T': '111010010010010', 'S': '011100010001110',
+  'R': '110101110101101', 'M': '101111111101101', 'P': '110101110100100', 'H': '101101111101101', 'O': '010101101101010',
+  'N': '110101101101101', 'C': '011100100100011', 'X': '101101010101101',
+};
+function printTiny(str, c) {
+  for (const ch of str) {
+    const g = TINY[ch];
+    if (g) for (let i = 0; i < 15; i++) if (g[i] === '1') drawPixel(cursorX + i % 3, cursorY + Math.floor(i / 3), c);
+    cursorX += 4;
+  }
+}
+
+// ---------- Small helpers (float maths throughout; use a float mapf() on the ESP32, not map()) ----------
+const mapf = (x, a, b, c, d) => (x - a) * (d - c) / (b - a) + c;
+const constrain = (v, lo, hi) => v < lo ? lo : v > hi ? hi : v;
+const round = v => v >= 0 ? Math.trunc(v + 0.5) : Math.trunc(v - 0.5);
+const lerp = (a, b, t) => a + (b - a) * t;
+const count = v => { const f = Math.floor(v); return f + (Math.random() < v - f ? 1 : 0); }; // fractional counts, so small screens still get the odd fleck
+
+// ---------- Clouds (shapes are stand-ins), scaled by K ----------
+let WAVE_WIDTH = 46, pxPerFt = 5;
+function drawCloudShape(x, y, c, large) {
+  if (K < 0.4) { drawFastHLine(x, y, large ? 4 : 3, c); drawFastHLine(x + 1, y - 1, large ? 2 : 1, c); return; }
+  const r = v => Math.max(1, Math.round(v * K)), o = v => Math.round(v * K);
+  if (large) { fillCircle(x + o(8), y + o(6), r(5), c); fillCircle(x + o(17), y + o(4), r(7), c); fillCircle(x + o(27), y + o(6), r(6), c); fillCircle(x + o(35), y + o(8), r(4), c); fillRect(x + o(6), y + o(7), o(31), r(5), c); }
+  else { fillCircle(x + o(5), y + o(5), r(3), c); fillCircle(x + o(11), y + o(3), r(4), c); fillCircle(x + o(17), y + o(5), r(3), c); fillRect(x + o(4), y + o(5), o(15), r(4), c); }
+}
+
+// ---------- Seabed / tide indicator ----------
+// The bed has gentle fixed bumps where the screen has rows to spare. The shore is on the left:
+// gold is exposed beach, blue is beach the tide has covered, so the water's edge moves left as
+// the tide comes in. A bright marker sweeps the whole bar to show the tide's direction.
+const xnoise = x => { const v = Math.sin(x * 91.7) * 43758.5453; return v - Math.floor(v); };
+function sandHeight(x) {
+  const mid = (screen.sandMin + screen.sandMax) / 2, amp = (screen.sandMax - screen.sandMin) / 2;
+  return constrain(round(mid + amp * (0.57 * Math.sin(x * 0.11 / K + 1) + 0.43 * Math.sin(x * 0.29 / K + 4)) * 1.4), screen.sandMin, screen.sandMax);
+}
+function drawTideIndicatorRow(data, ms) {
+  const tide = constrain(data.tideHeight / 7.5, 0, 1);
+  const edge = round((1 - tide) * W); // fixed for a given tide height
+  for (let x = 0; x < W; x++) {
+    const hgt = sandHeight(x), n = xnoise(x), wet = x >= edge;
+    const c = wet ? [5 + n * 15, 70 + n * 30, 165 + n * 40] : [235 + n * 20, 155 + n * 35, n * 35];
+    drawFastVLine(x, H - hgt, hgt, c);
+  }
+  // Direction marker: sweeps the full width in about 7.7 s. Right to left = rising, left to right = falling.
+  const p = Math.floor(ms / 60 * W / 128) % W, mx = data.isTideRising ? W - 1 - p : p;
+  const tail = Math.max(1, Math.round(3 * Math.sqrt(K)));
+  for (let k = 0; k < tail; k++) {
+    const x = mx + (data.isTideRising ? k : -k); // short tail behind the leading pixel
+    // pale gold over exposed beach, pale blue over covered beach, switching pixel by pixel at the water's edge
+    if (x >= 0 && x < W) drawFastVLine(x, H - sandHeight(x), sandHeight(x), x >= edge ? TIDE_MARK_WET : TIDE_MARK);
+  }
+}
+
+// ---------- Curl: how hollow the wave is, 0 = soft roller, 1 = barrel ----------
+// The break and the swell make the barrel; the wind only keeps it clean or ruins it.
+let variation = 0.6, waveSpeed = 10, wavePhase = 0;
+let breakHollowness = 0.7, curlAuto = true, curlManual = 0.6;
+function windFactor(data) {
+  const t = data.windType.toLowerCase(), s = data.windSpeed;
+  if (s < 3) return 1.0;                                   // glassy
+  if (t === 'offshore') return s <= 18 ? 1.0 : 0.8;        // strong offshore holds it up too long
+  if (t === 'cross-offshore') return 0.9;
+  if (t === 'cross-shore') return 0.65;
+  if (t === 'cross-onshore') return s <= 8 ? 0.5 : 0.3;
+  return s <= 8 ? 0.45 : 0.15;                             // onshore crumbles the lip
+}
+function calculateCurl(data) {
+  if (!curlAuto) return curlManual;
+  const heightF = constrain((data.waveHeight - 1.5) / 4.5, 0, 1);   // 1.5 ft .. 6 ft
+  const periodF = constrain((data.wavePeriod - 6) / 8, 0, 1);       // 6 s wind chop .. 14 s groundswell
+  const swell = (0.4 + 0.6 * heightF) * (0.35 + 0.65 * periodF);
+  const quality = 0.3 + 0.7 * Math.pow(constrain(data.swellRating, 0, 6) / 6, 0.8);
+  return constrain(1.3 * breakHollowness * swell * quality * windFactor(data), 0, breakHollowness); // the break caps how hollow it can get
+}
+
+// ---------- Wave outline: three cubic Beziers in wave-local pixels (u right, v up) ----------
+// B = foot of the face, T = lip tip, C = crest, E = end of the back. The outline is
+// B -> (underside of the lip / face) -> T -> (top of the lip) -> C -> (back) -> E.
+const SEG = 22;
+function bezier(out, p0, p1, p2, p3) {
+  for (let i = 0; i <= SEG; i++) {
+    const t = i / SEG, m = 1 - t, a = m * m * m, b = 3 * m * m * t, c = 3 * m * t * t, d = t * t * t;
+    out.push([a * p0[0] + b * p1[0] + c * p2[0] + d * p3[0], a * p0[1] + b * p1[1] + c * p2[1] + d * p3[1]]);
+  }
+}
+function waveOutline(w, h, c, backEnd) { // backEnd = where the back meets the water, at the next wave's foot
+  const P = (lo, hi) => lerp(lo, hi, c);
+  const B  = [P(0.00, 0.10) * w, 0];
+  const U1 = [P(0.20, 0.55) * w, 0];
+  const U2 = [P(0.30, 0.64) * w, P(0.60, 1.50) * h]; // higher = taller pocket ceiling = thinner lip over the barrel
+  const T  = [P(0.33, 0.11) * w, P(0.97, 0.46) * h];
+  const L1 = [P(0.34, 0.07) * w, P(0.99, 0.92) * h];
+  const L2 = [P(0.36, 0.24) * w, P(1.00, 1.02) * h];
+  const C  = [P(0.38, 0.46) * w, h];
+  const K1 = [P(0.55, 0.64) * w, P(0.90, 0.98) * h];
+  const E  = [backEnd + B[0], 0];
+  const K2 = [lerp(C[0], E[0], 0.6), 0];
+  const pts = [];
+  bezier(pts, B, U1, U2, T); bezier(pts, T, L1, L2, C); bezier(pts, C, K1, K2, E);
+  return pts; // 0..SEG underside, SEG+1..2*SEG+1 lip top, then the back
+}
+// Water colour: deep blue at the foot, bright blue mid-wave, turquoise toward the crest.
+// The face (leading side) is a little lighter, as if light is coming through it, and each
+// wave carries its own slight green/blue tint.
+const DEEP = [0, 35, 140], MID = [0, 90, 255], TOP = [30, 185, 235];
+function waterColor(f, face, tint) {
+  f = constrain(f + 0.18 * face, 0, 1); // face = 0 on the back .. 1 on the face, faded over a few pixels
+  const a = f < 0.5 ? DEEP : MID, b = f < 0.5 ? MID : TOP, t = f < 0.5 ? f / 0.5 : (f - 0.5) / 0.5;
+  return [lerp(a[0], b[0], t), constrain(lerp(a[1], b[1], t) + tint * 30 * (0.4 + f), 0, 255), lerp(a[2], b[2], t)];
+}
+function drawWave(x0, w, h, curl, data, baseRow, wavelength, tint) {
+  const poly = waveOutline(w, h, curl, wavelength), n = poly.length;
+  const crestU = poly[2 * (SEG + 1)][0];
+  const xa = Math.max(0, Math.floor(x0)), xb = Math.min(W - 1, Math.ceil(x0 + wavelength + 0.1 * w));
+  const ys = [];
+  for (let x = xa; x <= xb; x++) {
+    const u = x + 0.5 - x0; ys.length = 0;
+    for (let i = 0; i < n; i++) {
+      const a = poly[i], b = poly[(i + 1) % n];
+      if ((a[0] <= u) !== (b[0] <= u)) ys.push(a[1] + (b[1] - a[1]) * (u - a[0]) / (b[0] - a[0]));
+    }
+    ys.sort((p, q) => p - q);
+    for (let j = 0; j + 1 < ys.length; j += 2) { // water between each pair of crossings; gaps are the barrel
+      const top = baseRow - round(ys[j + 1]), bot = baseRow - round(ys[j]);
+      for (let y = top; y <= bot; y++) drawPixel(x, y, waterColor((baseRow - y) / h, constrain((crestU + 4 * K - u) / (8 * K), 0, 1), tint));
+    }
+  }
+  // White water: the lip top, and the lip underside once it starts to throw (bigger screens only)
+  const type = data.windType.toLowerCase(), wind = data.windSpeed;
+  for (let i = SEG + 1; i <= 2 * SEG + 1; i++) drawPixel(x0 + poly[i][0], baseRow - poly[i][1], WHITE);
+  if (curl > 0.6 && K >= 0.5) for (let i = Math.floor(SEG * (1 - 0.3 * curl)); i <= SEG; i++) drawPixel(x0 + poly[i][0], baseRow - poly[i][1], FOAM);
+  // Wind-driven white water always travels with the wind (back curve is indices BACK..BACK+SEG).
+  // Onshore wind blows the same way the wave travels: chop on the back and spray thrown forward off the crest.
+  // Offshore wind blows against the wave: spray lifts off the crest and trails away over the back.
+  const BACK = 2 * (SEG + 1);
+  const onF = type === 'onshore' ? 1 : type === 'cross-onshore' ? 0.6 : type === 'cross-shore' ? 0.25 : 0;
+  const offF = type === 'offshore' ? 1 : type === 'cross-offshore' ? 0.6 : type === 'cross-shore' ? 0.25 : 0;
+  const reach = Math.max(1.5, (4 + wind / 3) * K);
+  const chop = count(onF * wind / 3 * K);
+  for (let k = 0; k < chop; k++) { // chop on the back, pushed forward (left) with the wind
+    const r = Math.random(), p = poly[BACK + Math.floor(SEG * 0.75 * r * r)]; // r*r biases toward the crest
+    drawPixel(x0 + p[0] - Math.random() * 3 * K, baseRow - p[1] - 1 - Math.floor(Math.random() * 2 * K), Math.random() < 0.5 ? WHITE : FOAM);
+  }
+  const forward = count(onF * wind / 3.5 * K);
+  for (let k = 0; k < forward; k++) { // spray torn off the crest and lip, thrown ahead of the wave and falling
+    const r = Math.random(), p = poly[SEG + 1 + Math.floor(Math.random() * (SEG + 1))];
+    drawPixel(x0 + p[0] - 1 - r * reach, baseRow - p[1] - 2 * K + (r * r * 4 + Math.random() * 2) * K, r < 0.5 ? WHITE : FOAM);
+  }
+  const spray = count(offF * wind / 4 * K);
+  for (let k = 0; k < spray; k++) {
+    const r = Math.random(), c0 = poly[BACK];
+    drawPixel(x0 + c0[0] + r * reach, baseRow - c0[1] - 1 - Math.random() * (1 + r * 3) * K, r < 0.5 ? WHITE : FOAM);
+  }
+}
+
+// ---------- Frame ----------
+let cloud1Position = 10, cloud2Position = 80;
+const dbg = {};
+function drawSurfFrame(data, frameCount) {
+  fillScreen(BLACK);
+  drawTideIndicatorRow(data, performance.now());
+
+  const blueBaseRow = H - screen.sandMax - 1; // one row of water above the tallest part of the seabed
+  for (let x = 0; x < W; x++) drawFastVLine(x, blueBaseRow, H - sandHeight(x) - blueBaseRow, DEEP);
+
+  // Cloud animation: speed from wind speed, direction from wind type
+  const cloudSpeed = constrain(mapf(data.windSpeed, 0, 30, 0.05, 0.6), 0.05, 0.7) * Math.max(K, 0.35);
+  const windTypeLower = data.windType.toLowerCase();
+  let direction1, direction2;
+  if (windTypeLower === 'onshore') { direction1 = -1; direction2 = -1; }
+  else if (windTypeLower === 'offshore') { direction1 = 1; direction2 = 1; }
+  else { direction1 = 1; direction2 = -1; }
+  cloud1Position += cloudSpeed * direction1; cloud2Position += cloudSpeed * direction2 * 0.7;
+  const cloudWidthEstimate = K < 0.4 ? 5 : 60 * K, wrapWidth = W + cloudWidthEstimate;
+  if (cloud1Position < -cloudWidthEstimate) cloud1Position += wrapWidth;
+  if (cloud1Position >= W) cloud1Position -= wrapWidth;
+  if (cloud2Position < -cloudWidthEstimate) cloud2Position += wrapWidth;
+  if (cloud2Position >= W) cloud2Position -= wrapWidth;
+  const cloudColor = screenId === 'p5' ? [62, 68, 82] : CLOUD_COLOR; // dimmer on the P5 so the small text stays readable over them
+  drawCloudShape(round(cloud1Position), K < 0.4 ? 2 : round(5 * K), cloudColor, true);
+  drawCloudShape(round(cloud2Position), K < 0.4 ? 4 : round(15 * K), cloudColor, false);
+
+  // Waves, travelling right to left
+  const waveHeightPixels = Math.max(constrain(data.waveHeight * pxPerFt, 1, 44) * K, 6 * K, 2);
+  const curl = calculateCurl(data);
+  // Period in real time: one wave passes any point every wavePeriod seconds. In the surf zone waves of
+  // every period travel at about the same speed (it depends on depth), so the spacing is speed x period.
+  const period = constrain(data.wavePeriod, 3, 20);
+  const wavelength = waveSpeed * K * period;
+  const waveWidth = Math.min(Math.max(WAVE_WIDTH * K, waveHeightPixels * 1.9), wavelength * 0.85);
+  // Each wave keeps a number n for its whole trip across the panel, so it can have its own
+  // height, curl and spacing (repeatable pseudo-random from n), and it grows and steepens
+  // as it nears the shore on the left.
+  const total = wavePhase; // advances by elapsed seconds / period, so it counts waves in real time
+  const hash = (n, s) => { const v = Math.sin(n * 127.1 + s * 311.7) * 43758.5453; return v - Math.floor(v); };
+  const posOf = n => (n - total) * wavelength + (hash(n, 3) - 0.5) * 0.35 * variation * wavelength;
+  for (let n = Math.floor(total) - 2; ; n++) {
+    const x0 = posOf(n); if (x0 >= W) break;
+    const next = posOf(n + 1); if (next < -0.2 * waveWidth) continue;
+    const shore = constrain(1 - (x0 + 0.4 * waveWidth) / W, 0, 1);           // 0 at the right edge, 1 at the left
+    const setWave = ((n % 4) + 4) % 4 === 0 ? 0.15 : 0;                       // every fourth wave is a bigger "set" wave
+    const hMul = 1 + variation * ((hash(n, 1) - 0.5) * 0.45 + setWave + (shore - 0.5) * 0.3);
+    const h = constrain(waveHeightPixels * hMul, Math.max(2, 4 * K), 46 * K);
+    const c = constrain(curl + variation * ((hash(n, 2) - 0.5) * 0.3 + (shore - 0.5) * 0.25), 0, 1);
+    drawWave(x0, waveWidth, h, c, data, blueBaseRow, next - x0, (hash(n, 4) * 2 - 1) * Math.min(1, variation * 1.5));
+  }
+  Object.assign(dbg, { waveHeightPixels, wavelength, curl });
+
+  // Information overlay, per screen
+  const rating = constrain(data.swellRating, 0, 6), wl = windTypeLower;
+  if (screenId === 'p25') {
+    setCursor(2, 2); print(`H:${data.waveHeight.toFixed(1)}ft P:${round(data.wavePeriod)}s`, WHITE);
+    const windShort = wl === 'cross-shore' ? 'Cross' : wl === 'cross-offshore' ? 'CrOff' : wl === 'cross-onshore' ? 'CrOn' : wl === 'offshore' ? 'Off' : 'On';
+    setCursor(2, 12); print(`W:${data.windSpeed.toFixed(0)}mph ${windShort}`, WHITE);
+    setCursor(2, 22); print(`T:${data.tideHeight.toFixed(1)}m ${data.isTideRising ? 'Rise' : 'Fall'} R:${rating}`, WHITE);
+  } else if (screenId === 'p5') {
+    setCursor(1, 1); printTiny(`${data.waveHeight.toFixed(1)}FT ${round(data.wavePeriod)}S R${rating}`, WHITE);
+    const windShort = wl === 'cross-shore' ? 'X' : wl === 'cross-offshore' ? 'XOFF' : wl === 'cross-onshore' ? 'XON' : wl === 'offshore' ? 'OFF' : 'ON';
+    setCursor(1, 7); printTiny(`${data.windSpeed.toFixed(0)}MPH ${windShort}`, WHITE);
+  } else {
+    for (let i = 0; i < rating; i++) drawPixel(i * 2, 0, RATING_DOT); // rating as 0..6 green dots along the top row
+  }
+}
+
+// ---------- Controls + loop ----------
+const $ = id => document.getElementById(id);
+const data = {}; let fps = 30;
+const units = { waveHeight: v => (+v).toFixed(1) + ' ft', wavePeriod: v => v + ' s', swellRating: v => v + ' / 6', windSpeed: v => v + ' mph',
+  tideHeight: v => (+v).toFixed(1) + ' m', crestWidth: v => v + ' px', pxPerFt: v => v + ' px', fps: v => v + ' fps', curlManual: v => (+v).toFixed(2), variation: v => Math.round(v * 100) + '%', waveSpeed: v => v + ' px/s' };
+function readControls() {
+  if ($('screen').value !== screenId) setScreen($('screen').value);
+  data.waveHeight = +$('waveHeight').value; data.wavePeriod = +$('wavePeriod').value; data.swellRating = +$('swellRating').value;
+  data.windSpeed = +$('windSpeed').value; data.windType = $('windType').value; data.tideHeight = +$('tideHeight').value;
+  data.isTideRising = $('tideDir').value === '1';
+  WAVE_WIDTH = +$('crestWidth').value; pxPerFt = +$('pxPerFt').value; fps = +$('fps').value;
+  variation = +$('variation').value; waveSpeed = +$('waveSpeed').value;
+  breakHollowness = +$('breakType').value; curlAuto = $('curlAuto').checked; curlManual = +$('curlManual').value;
+  $('curlManual').disabled = curlAuto;
+  for (const k in units) $('o_' + k).textContent = units[k]($(k).value);
+  dirty = true;
+}
+function preset(h, p, r, w, type, brk) {
+  $('breakType').value = brk; $('waveHeight').value = h; $('wavePeriod').value = p; $('swellRating').value = r; $('windSpeed').value = w; $('windType').value = type;
+  if (!$('curlAuto').checked) $('curlAuto').click();
+  readControls();
+}
+let frame = 0, last = 0, acc = 0, running = true, dirty = true;
+// On the ESP32: call this with (millis() - lastMillis) / 1000.0 each loop, not a frame count.
+function advanceWaves(seconds) { wavePhase += seconds / constrain(data.wavePeriod, 3, 20); }
+function blit() {
+  octx.putImageData(img, 0, 0);
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(off, 0, 0, W * S, H * S);
+  ctx.fillStyle = mask; ctx.fillRect(0, 0, W * S, H * S);
+  $('internals').textContent = `${W}x${H} | curl ${(+dbg.curl).toFixed(2)} | wave ${(+dbg.waveHeightPixels).toFixed(1)}px tall | wavelength ${Math.round(dbg.wavelength)}px | frame ${frame}`;
+}
+function tick(ts) {
+  const dt = ts - last; last = ts;
+  if (running) {
+    acc += dt; const step = 1000 / fps; if (acc > step * 4) acc = step;
+    while (acc >= step) { frame++; acc -= step; advanceWaves(step / 1000); drawSurfFrame(data, frame); dirty = false; blit(); }
+  }
+  if (dirty) { drawSurfFrame(data, frame); dirty = false; blit(); }
+  requestAnimationFrame(tick);
+}
+document.addEventListener('input', readControls);
+document.addEventListener('change', readControls);
+$('btnPause').addEventListener('click', () => { running = !running; $('btnPause').textContent = running ? 'Pause' : 'Play'; });
+$('btnStep').addEventListener('click', () => { running = false; $('btnPause').textContent = 'Play'; frame++; advanceWaves(1 / fps); dirty = true; });
+$('btnMush').addEventListener('click', () => preset(2, 6, 1, 18, 'Onshore', '0.45'));
+$('btnGood').addEventListener('click', () => preset(4, 11, 4, 10, 'Cross-offshore', '0.7'));
+$('btnBarrel').addEventListener('click', () => preset(6.5, 14, 6, 10, 'Offshore', '1'));
+setScreen('p25');
+readControls();
+requestAnimationFrame(tick);
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>
